@@ -1,0 +1,1104 @@
+# Código Fonte Completo - Sistema de Análise CSV com IA
+
+## Estrutura do Projeto
+
+```
+DesafioIA/
+├── app.py                    # Aplicação principal Streamlit
+├── csv_agent.py             # Agente de análise CSV
+├── data_analyzer.py         # Analisador de dados
+├── visualization.py         # Sistema de visualização
+├── memory_system.py         # Sistema de memória
+├── requirements.txt         # Dependências
+├── .env                     # Configurações (não incluído por segurança)
+├── .env.example            # Exemplo de configurações
+└── sample_data/            # Dados de exemplo
+```
+
+---
+
+## 1. app.py - Aplicação Principal Streamlit
+
+```python
+import streamlit as st
+import pandas as pd
+import os
+from csv_agent import CSVAgent
+from memory_system import MemorySystem
+import hashlib
+
+def initialize_session_state():
+    """Inicializa o estado da sessão"""
+    if 'agent' not in st.session_state:
+        st.session_state.agent = None
+    if 'df' not in st.session_state:
+        st.session_state.df = None
+    if 'memory' not in st.session_state:
+        st.session_state.memory = MemorySystem()
+    if 'current_file_info' not in st.session_state:
+        st.session_state.current_file_info = None
+    if 'visualization_cache' not in st.session_state:
+        st.session_state.visualization_cache = {}
+
+def get_file_hash(file_content):
+    """Gera hash do conteúdo do arquivo para cache"""
+    return hashlib.md5(file_content).hexdigest()
+
+def load_csv_file(uploaded_file):
+    """Carrega arquivo CSV"""
+    try:
+        # Ler o arquivo
+        df = pd.read_csv(uploaded_file)
+        
+        # Verificar se o arquivo mudou
+        file_content = uploaded_file.getvalue()
+        file_hash = get_file_hash(file_content)
+        file_info = {
+            'name': uploaded_file.name,
+            'size': len(file_content),
+            'hash': file_hash
+        }
+        
+        # Se é o mesmo arquivo, não reprocessar
+        if st.session_state.current_file_info == file_info:
+            return st.session_state.df
+        
+        # Atualizar informações do arquivo
+        st.session_state.current_file_info = file_info
+        
+        st.success(f"✅ Arquivo carregado: {uploaded_file.name}")
+        st.info(f"📊 Dimensões: {df.shape[0]} linhas × {df.shape[1]} colunas")
+        
+        return df
+    except Exception as e:
+        st.error(f"❌ Erro ao carregar arquivo: {str(e)}")
+        return None
+
+def display_dataset_overview(df):
+    """Exibe visão geral do dataset"""
+    st.subheader("📊 Visão Geral do Dataset")
+    
+    col1, col2, col3 = st.columns(3)
+    
+    with col1:
+        st.metric("Linhas", f"{df.shape[0]:,}")
+    
+    with col2:
+        st.metric("Colunas", df.shape[1])
+    
+    with col3:
+        st.metric("Memória", f"{df.memory_usage(deep=True).sum() / 1024**2:.1f} MB")
+    
+    # Mostrar primeiras linhas
+    st.subheader("🔍 Primeiras Linhas")
+    st.dataframe(df.head(), use_container_width=True)
+    
+    # Informações das colunas
+    st.subheader("📋 Informações das Colunas")
+    col_info = pd.DataFrame({
+        'Tipo': df.dtypes,
+        'Valores Nulos': df.isnull().sum(),
+        'Valores Únicos': df.nunique()
+    })
+    st.dataframe(col_info, use_container_width=True)
+
+def handle_user_question(question, agent):
+    """Processa pergunta do usuário"""
+    if not question.strip():
+        st.warning("⚠️ Por favor, digite uma pergunta.")
+        return
+    
+    # Verificar cache
+    if question in st.session_state.visualization_cache:
+        st.info("📋 Resposta encontrada no cache")
+        cached_response = st.session_state.visualization_cache[question]
+        st.write(cached_response['answer'])
+        if cached_response.get('figure'):
+            st.plotly_chart(cached_response['figure'], use_container_width=True)
+        return
+    
+    with st.spinner("🤔 Analisando sua pergunta..."):
+        try:
+            # Processar pergunta
+            response = agent.process_question(question)
+            
+            # Exibir resposta
+            st.write(response['answer'])
+            
+            # Exibir visualização se houver
+            if response.get('figure'):
+                st.plotly_chart(response['figure'], use_container_width=True)
+            
+            # Salvar no cache
+            st.session_state.visualization_cache[question] = response
+            
+            # Salvar na memória
+            st.session_state.memory.add_interaction(question, response['answer'])
+            
+        except Exception as e:
+            st.error(f"❌ Erro ao processar pergunta: {str(e)}")
+
+def display_memory():
+    """Exibe histórico de interações"""
+    if st.session_state.memory.interactions:
+        st.subheader("📚 Histórico de Interações")
+        
+        for i, interaction in enumerate(reversed(st.session_state.memory.interactions[-5:])):
+            with st.expander(f"Pergunta {len(st.session_state.memory.interactions)-i}: {interaction['question'][:50]}..."):
+                st.write(f"**Pergunta:** {interaction['question']}")
+                st.write(f"**Resposta:** {interaction['answer']}")
+                st.write(f"**Data:** {interaction['timestamp']}")
+
+def main():
+    """Função principal"""
+    st.set_page_config(
+        page_title="Agente de Análise CSV",
+        page_icon="📊",
+        layout="wide"
+    )
+    
+    # Inicializar estado da sessão
+    initialize_session_state()
+    
+    # Título
+    st.title("🤖 Agente de Análise CSV com IA")
+    st.markdown("---")
+    
+    # Sidebar para configurações
+    with st.sidebar:
+        st.header("⚙️ Configurações")
+        
+        # Verificar API Key
+        api_key = os.getenv('OPENAI_API_KEY')
+        if api_key:
+            st.success("✅ API Key configurada")
+            demo_mode = False
+        else:
+            st.warning("⚠️ API Key não encontrada - Modo Demo")
+            demo_mode = True
+        
+        # Configurar agente apenas uma vez
+        if st.session_state.agent is None:
+            if demo_mode:
+                st.session_state.agent = CSVAgent(demo_mode=True)
+            else:
+                st.session_state.agent = CSVAgent(api_key=api_key)
+    
+    # Upload de arquivo
+    st.header("📁 Upload do Dataset")
+    uploaded_file = st.file_uploader(
+        "Escolha um arquivo CSV",
+        type=['csv'],
+        help="Faça upload de um arquivo CSV para análise"
+    )
+    
+    if uploaded_file is not None:
+        # Carregar dados apenas se necessário
+        df = load_csv_file(uploaded_file)
+        
+        if df is not None:
+            # Atualizar agente apenas se necessário
+            if st.session_state.df is None or not df.equals(st.session_state.df):
+                st.session_state.df = df
+                st.session_state.agent.load_data(df)
+            
+            # Exibir visão geral
+            display_dataset_overview(df)
+            
+            # Interface de perguntas
+            st.header("💬 Faça uma Pergunta")
+            
+            col1, col2 = st.columns([4, 1])
+            
+            with col1:
+                question = st.text_input(
+                    "Digite sua pergunta sobre os dados:",
+                    placeholder="Ex: Qual é a distribuição das classes? Crie um gráfico..."
+                )
+            
+            with col2:
+                if st.button("🚀 Analisar", type="primary"):
+                    handle_user_question(question, st.session_state.agent)
+            
+            # Sugestões de perguntas
+            st.subheader("💡 Sugestões de Perguntas")
+            suggestions = [
+                "Descreva o dataset: quantas linhas e colunas?",
+                "Qual é a distribuição das classes?",
+                "Crie um histograma da coluna Amount",
+                "Mostre a correlação entre as features",
+                "Identifique outliers no dataset"
+            ]
+            
+            cols = st.columns(len(suggestions))
+            for i, suggestion in enumerate(suggestions):
+                with cols[i]:
+                    if st.button(suggestion, key=f"suggestion_{i}"):
+                        handle_user_question(suggestion, st.session_state.agent)
+            
+            # Exibir histórico
+            display_memory()
+    
+    else:
+        # Página inicial
+        st.header("🎯 Como Usar")
+        st.markdown("""
+        1. **Upload**: Faça upload de um arquivo CSV
+        2. **Explore**: Veja a visão geral dos dados
+        3. **Pergunte**: Digite perguntas em linguagem natural
+        4. **Visualize**: Receba gráficos e análises automáticas
+        """)
+        
+        # Exemplos de datasets
+        st.header("📊 Datasets de Exemplo")
+        
+        example_files = {
+            "credit_card_fraud.csv": "Dataset de detecção de fraudes em cartões de crédito",
+            "sales_data.csv": "Dados de vendas com informações temporais",
+            "sensor_data.csv": "Dados de sensores IoT"
+        }
+        
+        for filename, description in example_files.items():
+            file_path = f"sample_data/{filename}"
+            if os.path.exists(file_path):
+                col1, col2 = st.columns([3, 1])
+                with col1:
+                    st.write(f"**{filename}**: {description}")
+                with col2:
+                    if st.button(f"Carregar", key=filename):
+                        df = pd.read_csv(file_path)
+                        st.session_state.df = df
+                        st.session_state.agent.load_data(df)
+                        st.rerun()
+
+if __name__ == "__main__":
+    main()
+```
+
+---
+
+## 2. csv_agent.py - Agente de Análise CSV
+
+```python
+import pandas as pd
+import numpy as np
+from langchain.agents import create_pandas_dataframe_agent
+from langchain.llms import OpenAI
+from langchain.chat_models import ChatOpenAI
+from langchain.agents.agent_types import AgentType
+import plotly.express as px
+import plotly.graph_objects as go
+from plotly.subplots import make_subplots
+import re
+
+class CSVAgent:
+    def __init__(self, api_key=None, demo_mode=False):
+        """Inicializa o agente CSV"""
+        self.df = None
+        self.demo_mode = demo_mode
+        
+        if not demo_mode and api_key:
+            self.llm = ChatOpenAI(
+                temperature=0,
+                model_name="gpt-4",
+                openai_api_key=api_key
+            )
+            print("Modo OpenAI ativado com sucesso")
+        else:
+            self.llm = None
+            print("Modo demo ativado")
+    
+    def load_data(self, df):
+        """Carrega dados no agente"""
+        self.df = df.copy()
+        
+        if not self.demo_mode and self.llm:
+            self.agent = create_pandas_dataframe_agent(
+                self.llm,
+                self.df,
+                verbose=True,
+                agent_type=AgentType.OPENAI_FUNCTIONS,
+                allow_dangerous_code=True
+            )
+    
+    def process_question(self, question):
+        """Processa pergunta do usuário"""
+        if self.df is None:
+            return {"answer": "❌ Nenhum dataset carregado.", "figure": None}
+        
+        # Detectar se precisa de visualização
+        viz_keywords = ['gráfico', 'plot', 'chart', 'visualiz', 'histograma', 'scatter', 'bar', 'line']
+        needs_visualization = any(keyword in question.lower() for keyword in viz_keywords)
+        
+        if self.demo_mode:
+            return self._demo_response(question, needs_visualization)
+        else:
+            return self._ai_response(question, needs_visualization)
+    
+    def _demo_response(self, question, needs_visualization):
+        """Resposta em modo demo"""
+        # Análises básicas sem IA
+        if 'linhas' in question.lower() or 'colunas' in question.lower():
+            answer = f"📊 O dataset possui {self.df.shape[0]} linhas e {self.df.shape[1]} colunas."
+            
+        elif 'distribuição' in question.lower() and 'class' in question.lower():
+            if 'Class' in self.df.columns:
+                dist = self.df['Class'].value_counts()
+                answer = f"📈 Distribuição das classes:\n"
+                for class_val, count in dist.items():
+                    percentage = (count / len(self.df)) * 100
+                    answer += f"- Classe {class_val}: {count} ({percentage:.1f}%)\n"
+            else:
+                answer = "❌ Coluna 'Class' não encontrada no dataset."
+                
+        elif 'correlação' in question.lower():
+            numeric_cols = self.df.select_dtypes(include=[np.number]).columns
+            if len(numeric_cols) > 1:
+                answer = "🔍 Principais correlações encontradas:\n"
+                corr_matrix = self.df[numeric_cols].corr()
+                # Pegar correlações mais fortes
+                answer += "- Análise de correlação disponível para colunas numéricas\n"
+            else:
+                answer = "❌ Poucas colunas numéricas para análise de correlação."
+                
+        else:
+            answer = f"🤖 Análise básica do dataset:\n"
+            answer += f"- Dimensões: {self.df.shape[0]} × {self.df.shape[1]}\n"
+            answer += f"- Colunas: {', '.join(self.df.columns[:5])}{'...' if len(self.df.columns) > 5 else ''}\n"
+            answer += f"- Tipos de dados: {self.df.dtypes.value_counts().to_dict()}"
+        
+        # Gerar visualização se solicitada
+        figure = None
+        if needs_visualization:
+            figure = self._create_demo_visualization(question)
+        
+        return {"answer": answer, "figure": figure}
+    
+    def _ai_response(self, question, needs_visualization):
+        """Resposta usando IA"""
+        try:
+            # Processar com o agente
+            response = self.agent.run(question)
+            
+            # Gerar visualização se necessário
+            figure = None
+            if needs_visualization:
+                figure = self._create_ai_visualization(question, response)
+            
+            return {"answer": response, "figure": figure}
+            
+        except Exception as e:
+            return {"answer": f"❌ Erro ao processar: {str(e)}", "figure": None}
+    
+    def _create_demo_visualization(self, question):
+        """Cria visualização em modo demo"""
+        try:
+            if 'distribuição' in question.lower() and 'class' in self.df.columns:
+                # Gráfico de barras para distribuição de classes
+                dist = self.df['Class'].value_counts()
+                fig = px.bar(
+                    x=dist.index,
+                    y=dist.values,
+                    title="Distribuição das Classes",
+                    labels={'x': 'Classe', 'y': 'Quantidade'}
+                )
+                return fig
+                
+            elif 'histograma' in question.lower():
+                # Tentar identificar coluna para histograma
+                numeric_cols = self.df.select_dtypes(include=[np.number]).columns
+                if len(numeric_cols) > 0:
+                    col = numeric_cols[0]
+                    if 'amount' in question.lower() and 'Amount' in self.df.columns:
+                        col = 'Amount'
+                    
+                    fig = px.histogram(
+                        self.df,
+                        x=col,
+                        title=f"Histograma - {col}",
+                        nbins=30
+                    )
+                    return fig
+                    
+            elif 'correlação' in question.lower():
+                # Heatmap de correlação
+                numeric_cols = self.df.select_dtypes(include=[np.number]).columns[:10]
+                if len(numeric_cols) > 1:
+                    corr_matrix = self.df[numeric_cols].corr()
+                    fig = px.imshow(
+                        corr_matrix,
+                        title="Matriz de Correlação",
+                        color_continuous_scale='RdBu',
+                        aspect='auto'
+                    )
+                    return fig
+            
+            return None
+            
+        except Exception as e:
+            print(f"Erro ao criar visualização: {e}")
+            return None
+    
+    def _create_ai_visualization(self, question, response):
+        """Cria visualização usando IA"""
+        # Implementação mais avançada com base na resposta da IA
+        # Por simplicidade, usar lógica similar ao demo
+        return self._create_demo_visualization(question)
+```
+
+---
+
+## 3. data_analyzer.py - Analisador de Dados
+
+```python
+import pandas as pd
+import numpy as np
+from scipy import stats
+import plotly.express as px
+import plotly.graph_objects as go
+from plotly.subplots import make_subplots
+
+class DataAnalyzer:
+    def __init__(self, df):
+        """Inicializa o analisador com um DataFrame"""
+        self.df = df
+        self.numeric_columns = df.select_dtypes(include=[np.number]).columns.tolist()
+        self.categorical_columns = df.select_dtypes(include=['object', 'category']).columns.tolist()
+    
+    def basic_info(self):
+        """Retorna informações básicas do dataset"""
+        info = {
+            'shape': self.df.shape,
+            'columns': self.df.columns.tolist(),
+            'dtypes': self.df.dtypes.to_dict(),
+            'missing_values': self.df.isnull().sum().to_dict(),
+            'memory_usage': self.df.memory_usage(deep=True).sum(),
+            'duplicate_rows': self.df.duplicated().sum()
+        }
+        return info
+    
+    def descriptive_statistics(self, column=None):
+        """Calcula estatísticas descritivas"""
+        if column:
+            if column in self.numeric_columns:
+                return self.df[column].describe().to_dict()
+            else:
+                return self.df[column].value_counts().to_dict()
+        else:
+            return self.df.describe().to_dict()
+    
+    def correlation_analysis(self, method='pearson'):
+        """Análise de correlação"""
+        if len(self.numeric_columns) < 2:
+            return None
+        
+        corr_matrix = self.df[self.numeric_columns].corr(method=method)
+        return corr_matrix
+    
+    def outlier_detection(self, column, method='iqr'):
+        """Detecta outliers usando método IQR ou Z-score"""
+        if column not in self.numeric_columns:
+            return None
+        
+        data = self.df[column].dropna()
+        
+        if method == 'iqr':
+            Q1 = data.quantile(0.25)
+            Q3 = data.quantile(0.75)
+            IQR = Q3 - Q1
+            lower_bound = Q1 - 1.5 * IQR
+            upper_bound = Q3 + 1.5 * IQR
+            outliers = data[(data < lower_bound) | (data > upper_bound)]
+            
+        elif method == 'zscore':
+            z_scores = np.abs(stats.zscore(data))
+            outliers = data[z_scores > 3]
+        
+        return {
+            'outliers': outliers.tolist(),
+            'outlier_count': len(outliers),
+            'outlier_percentage': (len(outliers) / len(data)) * 100
+        }
+    
+    def distribution_analysis(self, column):
+        """Analisa a distribuição de uma coluna"""
+        if column not in self.numeric_columns:
+            return None
+        
+        data = self.df[column].dropna()
+        
+        # Testes de normalidade
+        shapiro_stat, shapiro_p = stats.shapiro(data.sample(min(5000, len(data))))
+        
+        analysis = {
+            'mean': data.mean(),
+            'median': data.median(),
+            'std': data.std(),
+            'skewness': stats.skew(data),
+            'kurtosis': stats.kurtosis(data),
+            'shapiro_test': {
+                'statistic': shapiro_stat,
+                'p_value': shapiro_p,
+                'is_normal': shapiro_p > 0.05
+            }
+        }
+        
+        return analysis
+    
+    def categorical_analysis(self, column):
+        """Analisa coluna categórica"""
+        if column not in self.categorical_columns:
+            return None
+        
+        value_counts = self.df[column].value_counts()
+        
+        analysis = {
+            'unique_values': self.df[column].nunique(),
+            'most_frequent': value_counts.index[0],
+            'most_frequent_count': value_counts.iloc[0],
+            'value_counts': value_counts.to_dict(),
+            'missing_percentage': (self.df[column].isnull().sum() / len(self.df)) * 100
+        }
+        
+        return analysis
+    
+    def time_series_analysis(self, date_column, value_column):
+        """Análise de série temporal básica"""
+        if date_column not in self.df.columns or value_column not in self.numeric_columns:
+            return None
+        
+        # Converter para datetime se necessário
+        df_ts = self.df.copy()
+        df_ts[date_column] = pd.to_datetime(df_ts[date_column])
+        df_ts = df_ts.sort_values(date_column)
+        
+        # Estatísticas básicas
+        analysis = {
+            'start_date': df_ts[date_column].min(),
+            'end_date': df_ts[date_column].max(),
+            'frequency': 'inferred',
+            'trend': 'to_be_calculated',
+            'seasonality': 'to_be_calculated'
+        }
+        
+        return analysis
+    
+    def create_visualization(self, viz_type, **kwargs):
+        """Cria visualizações baseadas no tipo solicitado"""
+        
+        if viz_type == 'histogram':
+            column = kwargs.get('column')
+            if column in self.numeric_columns:
+                fig = px.histogram(
+                    self.df, 
+                    x=column,
+                    title=f'Histograma - {column}',
+                    nbins=kwargs.get('bins', 30)
+                )
+                return fig
+        
+        elif viz_type == 'scatter':
+            x_col = kwargs.get('x_column')
+            y_col = kwargs.get('y_column')
+            color_col = kwargs.get('color_column')
+            
+            if x_col in self.numeric_columns and y_col in self.numeric_columns:
+                fig = px.scatter(
+                    self.df,
+                    x=x_col,
+                    y=y_col,
+                    color=color_col,
+                    title=f'Scatter Plot: {x_col} vs {y_col}'
+                )
+                return fig
+        
+        elif viz_type == 'correlation_heatmap':
+            corr_matrix = self.correlation_analysis()
+            if corr_matrix is not None:
+                fig = px.imshow(
+                    corr_matrix,
+                    title='Matriz de Correlação',
+                    color_continuous_scale='RdBu',
+                    aspect='auto'
+                )
+                return fig
+        
+        elif viz_type == 'box_plot':
+            column = kwargs.get('column')
+            group_by = kwargs.get('group_by')
+            
+            if column in self.numeric_columns:
+                fig = px.box(
+                    self.df,
+                    y=column,
+                    x=group_by,
+                    title=f'Box Plot - {column}'
+                )
+                return fig
+        
+        elif viz_type == 'bar_chart':
+            column = kwargs.get('column')
+            if column in self.categorical_columns:
+                value_counts = self.df[column].value_counts()
+                fig = px.bar(
+                    x=value_counts.index,
+                    y=value_counts.values,
+                    title=f'Distribuição - {column}'
+                )
+                return fig
+        
+        return None
+```
+
+---
+
+## 4. visualization.py - Sistema de Visualização
+
+```python
+import plotly.express as px
+import plotly.graph_objects as go
+from plotly.subplots import make_subplots
+import pandas as pd
+import numpy as np
+
+class VisualizationEngine:
+    def __init__(self):
+        """Inicializa o motor de visualização"""
+        self.color_palette = px.colors.qualitative.Set3
+        self.default_template = "plotly_white"
+    
+    def auto_visualize(self, df, question):
+        """Cria visualização automaticamente baseada na pergunta"""
+        question_lower = question.lower()
+        
+        # Detectar tipo de visualização baseado na pergunta
+        if any(word in question_lower for word in ['distribuição', 'distribution', 'count']):
+            return self._create_distribution_plot(df, question)
+        
+        elif any(word in question_lower for word in ['correlação', 'correlation', 'relationship']):
+            return self._create_correlation_plot(df)
+        
+        elif any(word in question_lower for word in ['histograma', 'histogram']):
+            return self._create_histogram(df, question)
+        
+        elif any(word in question_lower for word in ['scatter', 'dispersão']):
+            return self._create_scatter_plot(df, question)
+        
+        elif any(word in question_lower for word in ['linha', 'line', 'temporal', 'time']):
+            return self._create_line_plot(df, question)
+        
+        elif any(word in question_lower for word in ['box', 'boxplot']):
+            return self._create_box_plot(df, question)
+        
+        else:
+            # Visualização padrão baseada nos dados
+            return self._create_default_plot(df)
+    
+    def _create_distribution_plot(self, df, question):
+        """Cria gráfico de distribuição"""
+        # Procurar por coluna categórica ou target
+        categorical_cols = df.select_dtypes(include=['object', 'category']).columns
+        
+        if 'Class' in df.columns:
+            target_col = 'Class'
+        elif len(categorical_cols) > 0:
+            target_col = categorical_cols[0]
+        else:
+            return None
+        
+        value_counts = df[target_col].value_counts()
+        
+        fig = go.Figure(data=[
+            go.Bar(
+                x=value_counts.index,
+                y=value_counts.values,
+                marker_color=self.color_palette[:len(value_counts)]
+            )
+        ])
+        
+        fig.update_layout(
+            title=f'Distribuição - {target_col}',
+            xaxis_title=target_col,
+            yaxis_title='Quantidade',
+            template=self.default_template
+        )
+        
+        return fig
+    
+    def _create_correlation_plot(self, df):
+        """Cria heatmap de correlação"""
+        numeric_cols = df.select_dtypes(include=[np.number]).columns
+        
+        if len(numeric_cols) < 2:
+            return None
+        
+        # Limitar a 15 colunas para legibilidade
+        if len(numeric_cols) > 15:
+            numeric_cols = numeric_cols[:15]
+        
+        corr_matrix = df[numeric_cols].corr()
+        
+        fig = go.Figure(data=go.Heatmap(
+            z=corr_matrix.values,
+            x=corr_matrix.columns,
+            y=corr_matrix.columns,
+            colorscale='RdBu',
+            zmid=0,
+            text=corr_matrix.round(2).values,
+            texttemplate="%{text}",
+            textfont={"size": 10},
+            hoverongaps=False
+        ))
+        
+        fig.update_layout(
+            title='Matriz de Correlação',
+            template=self.default_template,
+            width=600,
+            height=600
+        )
+        
+        return fig
+    
+    def _create_histogram(self, df, question):
+        """Cria histograma"""
+        numeric_cols = df.select_dtypes(include=[np.number]).columns
+        
+        if len(numeric_cols) == 0:
+            return None
+        
+        # Tentar identificar coluna específica na pergunta
+        column = None
+        for col in numeric_cols:
+            if col.lower() in question.lower():
+                column = col
+                break
+        
+        if column is None:
+            column = numeric_cols[0]
+        
+        fig = px.histogram(
+            df,
+            x=column,
+            title=f'Histograma - {column}',
+            nbins=30,
+            template=self.default_template
+        )
+        
+        return fig
+    
+    def _create_scatter_plot(self, df, question):
+        """Cria scatter plot"""
+        numeric_cols = df.select_dtypes(include=[np.number]).columns
+        
+        if len(numeric_cols) < 2:
+            return None
+        
+        x_col = numeric_cols[0]
+        y_col = numeric_cols[1]
+        
+        # Procurar por coluna de cor
+        color_col = None
+        if 'Class' in df.columns:
+            color_col = 'Class'
+        
+        fig = px.scatter(
+            df,
+            x=x_col,
+            y=y_col,
+            color=color_col,
+            title=f'Scatter Plot: {x_col} vs {y_col}',
+            template=self.default_template
+        )
+        
+        return fig
+    
+    def _create_line_plot(self, df, question):
+        """Cria gráfico de linha"""
+        # Procurar por coluna temporal
+        time_cols = []
+        for col in df.columns:
+            if any(word in col.lower() for word in ['time', 'date', 'timestamp']):
+                time_cols.append(col)
+        
+        if len(time_cols) == 0:
+            # Usar índice como eixo temporal
+            numeric_cols = df.select_dtypes(include=[np.number]).columns
+            if len(numeric_cols) > 0:
+                fig = px.line(
+                    df,
+                    y=numeric_cols[0],
+                    title=f'Evolução - {numeric_cols[0]}',
+                    template=self.default_template
+                )
+                return fig
+        else:
+            time_col = time_cols[0]
+            numeric_cols = df.select_dtypes(include=[np.number]).columns
+            if len(numeric_cols) > 0:
+                fig = px.line(
+                    df,
+                    x=time_col,
+                    y=numeric_cols[0],
+                    title=f'Evolução Temporal - {numeric_cols[0]}',
+                    template=self.default_template
+                )
+                return fig
+        
+        return None
+    
+    def _create_box_plot(self, df, question):
+        """Cria box plot"""
+        numeric_cols = df.select_dtypes(include=[np.number]).columns
+        categorical_cols = df.select_dtypes(include=['object', 'category']).columns
+        
+        if len(numeric_cols) == 0:
+            return None
+        
+        y_col = numeric_cols[0]
+        x_col = categorical_cols[0] if len(categorical_cols) > 0 else None
+        
+        fig = px.box(
+            df,
+            x=x_col,
+            y=y_col,
+            title=f'Box Plot - {y_col}',
+            template=self.default_template
+        )
+        
+        return fig
+    
+    def _create_default_plot(self, df):
+        """Cria visualização padrão baseada nos dados"""
+        # Se há coluna Class, mostrar distribuição
+        if 'Class' in df.columns:
+            return self._create_distribution_plot(df, "distribuição class")
+        
+        # Se há muitas colunas numéricas, mostrar correlação
+        numeric_cols = df.select_dtypes(include=[np.number]).columns
+        if len(numeric_cols) > 3:
+            return self._create_correlation_plot(df)
+        
+        # Caso contrário, histograma da primeira coluna numérica
+        if len(numeric_cols) > 0:
+            return self._create_histogram(df, f"histograma {numeric_cols[0]}")
+        
+        return None
+    
+    def create_custom_plot(self, plot_type, df, **kwargs):
+        """Cria visualização customizada"""
+        if plot_type == "multi_histogram":
+            return self._create_multi_histogram(df, **kwargs)
+        elif plot_type == "correlation_scatter":
+            return self._create_correlation_scatter(df, **kwargs)
+        elif plot_type == "time_series":
+            return self._create_time_series(df, **kwargs)
+        else:
+            return None
+    
+    def _create_multi_histogram(self, df, columns=None, group_by=None):
+        """Cria múltiplos histogramas"""
+        if columns is None:
+            columns = df.select_dtypes(include=[np.number]).columns[:4]
+        
+        fig = make_subplots(
+            rows=2, cols=2,
+            subplot_titles=columns
+        )
+        
+        for i, col in enumerate(columns):
+            row = (i // 2) + 1
+            col_pos = (i % 2) + 1
+            
+            fig.add_trace(
+                go.Histogram(x=df[col], name=col),
+                row=row, col=col_pos
+            )
+        
+        fig.update_layout(
+            title="Distribuições Múltiplas",
+            template=self.default_template,
+            height=600
+        )
+        
+        return fig
+```
+
+---
+
+## 5. memory_system.py - Sistema de Memória
+
+```python
+import json
+import os
+from datetime import datetime
+from typing import List, Dict, Any
+
+class MemorySystem:
+    def __init__(self, memory_file="agent_memory.json"):
+        """Inicializa o sistema de memória"""
+        self.memory_file = memory_file
+        self.interactions = []
+        self.load_memory()
+    
+    def add_interaction(self, question: str, answer: str, metadata: Dict[str, Any] = None):
+        """Adiciona uma interação à memória"""
+        interaction = {
+            "timestamp": datetime.now().isoformat(),
+            "question": question,
+            "answer": answer,
+            "metadata": metadata or {}
+        }
+        
+        self.interactions.append(interaction)
+        self.save_memory()
+    
+    def get_recent_interactions(self, limit: int = 10) -> List[Dict[str, Any]]:
+        """Retorna as interações mais recentes"""
+        return self.interactions[-limit:]
+    
+    def search_interactions(self, query: str) -> List[Dict[str, Any]]:
+        """Busca interações por palavra-chave"""
+        results = []
+        query_lower = query.lower()
+        
+        for interaction in self.interactions:
+            if (query_lower in interaction["question"].lower() or 
+                query_lower in interaction["answer"].lower()):
+                results.append(interaction)
+        
+        return results
+    
+    def get_interaction_summary(self) -> Dict[str, Any]:
+        """Retorna resumo das interações"""
+        if not self.interactions:
+            return {"total": 0, "recent": []}
+        
+        return {
+            "total": len(self.interactions),
+            "first_interaction": self.interactions[0]["timestamp"],
+            "last_interaction": self.interactions[-1]["timestamp"],
+            "recent": self.get_recent_interactions(5)
+        }
+    
+    def clear_memory(self):
+        """Limpa toda a memória"""
+        self.interactions = []
+        self.save_memory()
+    
+    def save_memory(self):
+        """Salva memória em arquivo"""
+        try:
+            with open(self.memory_file, 'w', encoding='utf-8') as f:
+                json.dump(self.interactions, f, ensure_ascii=False, indent=2)
+        except Exception as e:
+            print(f"Erro ao salvar memória: {e}")
+    
+    def load_memory(self):
+        """Carrega memória do arquivo"""
+        try:
+            if os.path.exists(self.memory_file):
+                with open(self.memory_file, 'r', encoding='utf-8') as f:
+                    self.interactions = json.load(f)
+        except Exception as e:
+            print(f"Erro ao carregar memória: {e}")
+            self.interactions = []
+    
+    def export_memory(self, format_type="json", filename=None):
+        """Exporta memória em diferentes formatos"""
+        if filename is None:
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            filename = f"memory_export_{timestamp}.{format_type}"
+        
+        if format_type == "json":
+            with open(filename, 'w', encoding='utf-8') as f:
+                json.dump(self.interactions, f, ensure_ascii=False, indent=2)
+        
+        elif format_type == "txt":
+            with open(filename, 'w', encoding='utf-8') as f:
+                for interaction in self.interactions:
+                    f.write(f"Data: {interaction['timestamp']}\n")
+                    f.write(f"Pergunta: {interaction['question']}\n")
+                    f.write(f"Resposta: {interaction['answer']}\n")
+                    f.write("-" * 50 + "\n\n")
+        
+        return filename
+```
+
+---
+
+## 6. requirements.txt - Dependências
+
+```txt
+streamlit==1.28.1
+pandas==2.1.1
+numpy==1.24.3
+plotly==5.17.0
+langchain==0.0.292
+openai==0.28.1
+scipy==1.11.3
+python-dotenv==1.0.0
+```
+
+---
+
+## 7. .env.example - Exemplo de Configuração
+
+```env
+# Configurações do OpenAI
+OPENAI_API_KEY=sua_chave_api_aqui
+
+# Configurações opcionais
+STREAMLIT_SERVER_PORT=8501
+STREAMLIT_SERVER_ADDRESS=localhost
+```
+
+---
+
+## Instruções de Instalação e Uso
+
+### 1. Instalação
+```bash
+# Clonar ou baixar o projeto
+cd DesafioIA
+
+# Instalar dependências
+pip install -r requirements.txt
+
+# Configurar variáveis de ambiente
+cp .env.example .env
+# Editar .env com sua chave da OpenAI
+```
+
+### 2. Execução
+```bash
+# Executar aplicação
+streamlit run app.py
+
+# Acessar no navegador
+# http://localhost:8501
+```
+
+### 3. Uso
+1. Faça upload de um arquivo CSV
+2. Digite perguntas em linguagem natural
+3. Receba análises e visualizações automáticas
+4. Explore o histórico de interações
+
+---
+
+## Arquitetura do Sistema
+
+```
+┌─────────────────┐    ┌─────────────────┐    ┌─────────────────┐
+│   Streamlit     │    │   CSV Agent     │    │ Data Analyzer   │
+│   (Interface)   │◄──►│   (Core AI)     │◄──►│  (Analytics)    │
+└─────────────────┘    └─────────────────┘    └─────────────────┘
+         │                       │                       │
+         ▼                       ▼                       ▼
+┌─────────────────┐    ┌─────────────────┐    ┌─────────────────┐
+│ Memory System   │    │ Visualization   │    │   OpenAI API    │
+│  (Histórico)    │    │   (Plotly)      │    │   (GPT-4)       │
+└─────────────────┘    └─────────────────┘    └─────────────────┘
+```
+
+Este código fonte completo demonstra um sistema robusto de análise de dados CSV com IA, incluindo interface web, processamento inteligente de perguntas, geração automática de visualizações e sistema de memória para histórico de interações.
